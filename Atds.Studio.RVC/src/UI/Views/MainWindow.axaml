@@ -1,0 +1,103 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Atds.Studio.RVC.UI.ViewModels"
+        xmlns:bridge="using:Atds.Studio.RVC.Bridge"
+        xmlns:views="using:Atds.Studio.RVC.UI.Views"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DesignWidth="960" d:DesignHeight="720"
+        x:DataType="vm:MainViewModel"
+        x:Class="Atds.Studio.RVC.UI.Views.MainWindow"
+        Title="Atds 工作室 · 实时变声器"
+        Width="960" Height="720" MinWidth="760" MinHeight="520"
+        WindowStartupLocation="CenterScreen">
+  <Grid Margin="16" ColumnDefinitions="320,16,*" RowDefinitions="*">
+
+    <!-- ===================== 左栏：设备 / 控制 / 预设 / 状态 ===================== -->
+    <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="12">
+
+        <TextBlock Text="Atds 实时变声器" FontSize="22" FontWeight="SemiBold" />
+        <TextBlock Text="无需训练 · 滑块即可变声" Opacity="0.65" />
+
+        <!-- 设备 -->
+        <Border Background="{DynamicResource SystemFillColorNeutralBackground}" CornerRadius="8" Padding="12">
+          <StackPanel Spacing="8">
+            <TextBlock Text="① 选择设备" FontWeight="SemiBold" />
+            <TextBlock Text="麦克风" Opacity="0.7" />
+            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Microphones}" SelectedItem="{Binding SelectedMic}">
+              <ComboBox.ItemTemplate><DataTemplate x:DataType="{x:Type bridge:AudioDevice}"><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBlock Text="输出（扬声器）" Opacity="0.7" />
+            <ComboBox HorizontalAlignment="Stretch" ItemsSource="{Binding Speakers}" SelectedItem="{Binding SelectedSpeaker}">
+              <ComboBox.ItemTemplate><DataTemplate x:DataType="{x:Type bridge:AudioDevice}"><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate>
+            </ComboBox>
+            <CheckBox Content="捕获系统声音（环回，免虚拟声卡）" IsChecked="{Binding UseLoopback}" />
+          </StackPanel>
+        </Border>
+
+        <!-- 控制 -->
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button Content="▶ 开始" Command="{Binding StartCommand}" IsEnabled="{Binding !IsRunning}" Padding="20,10" FontSize="16" />
+          <Button Content="■ 停止" Command="{Binding StopCommand}" IsEnabled="{Binding IsRunning}" Padding="20,10" FontSize="16" />
+        </StackPanel>
+        <TextBlock Text="{Binding Status}" Opacity="0.85" TextWrapping="Wrap" />
+
+        <!-- 预设 -->
+        <Border Background="{DynamicResource SystemFillColorNeutralBackground}" CornerRadius="8" Padding="12">
+          <StackPanel Spacing="8">
+            <TextBlock Text="② 一键预设（小白直接点）" FontWeight="SemiBold" />
+            <WrapPanel Orientation="Horizontal">
+              <Button Content="原声"   Command="{Binding PresetOriginalCommand}" Margin="0,0,6,6" Padding="12,6" />
+              <Button Content="自然"   Command="{Binding PresetNaturalCommand}"  Margin="0,0,6,6" Padding="12,6" />
+              <Button Content="低沉"   Command="{Binding PresetDeepCommand}"     Margin="0,0,6,6" Padding="12,6" />
+              <Button Content="明亮"   Command="{Binding PresetBrightCommand}"   Margin="0,0,6,6" Padding="12,6" />
+              <Button Content="耳语"   Command="{Binding PresetWhisperCommand}"  Margin="0,0,6,6" Padding="12,6" />
+              <Button Content="机器人" Command="{Binding PresetRobotCommand}"    Margin="0,0,6,6" Padding="12,6" />
+            </WrapPanel>
+          </StackPanel>
+        </Border>
+
+        <!-- 状态表 -->
+        <Border Background="{DynamicResource SystemFillColorNeutralBackground}" CornerRadius="8" Padding="12">
+          <StackPanel Spacing="4">
+            <TextBlock Text="实时状态" FontWeight="SemiBold" />
+            <TextBlock Text="{Binding OutputRms, StringFormat='输出电平：{0:F3}'}" />
+            <TextBlock Text="{Binding LatencyMs, StringFormat='延迟：{0:F0} 毫秒'}" />
+            <TextBlock Text="{Binding Underruns, StringFormat='卡顿次数：{0}'}" />
+            <TextBlock Text="{Binding MaxCallbackMs, StringFormat='最大处理：{0:F2} 毫秒'}" />
+          </StackPanel>
+        </Border>
+
+        <TextBlock Opacity="0.6" TextWrapping="Wrap"
+          Text="接入 OBS：安装 VB-Cable 后，输出选 CABLE Input，OBS 麦克风选 CABLE Output。或勾选“捕获系统声音”用环回免驱动。" />
+      </StackPanel>
+    </ScrollViewer>
+
+    <!-- ===================== 右栏：微调滑块 ===================== -->
+    <Border Grid.Column="2" Background="{DynamicResource SystemFillColorNeutralBackground}" CornerRadius="8" Padding="16">
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="8">
+          <TextBlock Text="③ 手动微调（进阶）" FontWeight="SemiBold" FontSize="16" />
+          <TextBlock Text="不确定就先用左边预设；这里可精确调音色。" Opacity="0.6" />
+
+          <UniformGrid Columns="2" Margin="0,4,0,0">
+            <views:SliderRow Margin="0,0,10,6" Title="音调（越高越尖）" Hint="0 = 原声，正数变尖，负数变粗" Min="-24" Max="24" Value="{Binding Pitch}" />
+            <views:SliderRow Margin="0,0,10,6" Title="音色 / 声道（共振峰）" Hint="改变粗细/大小，但不改音调" Min="-24" Max="24" Value="{Binding Formant}" />
+            <views:SliderRow Margin="0,0,10,6" Title="明亮度" Hint="高 = 清脆，低 = 沉闷" Min="-24" Max="24" Value="{Binding Brightness}" />
+            <views:SliderRow Margin="0,0,10,6" Title="清晰度（临场）" Hint="增加咬字穿透力" Min="-24" Max="24" Value="{Binding Presence}" />
+            <views:SliderRow Margin="0,0,10,6" Title="厚度（温暖）" Hint="增加胸腔共鸣" Min="-24" Max="24" Value="{Binding Warmth}" />
+            <views:SliderRow Margin="0,0,10,6" Title="气声" Hint="0–1，越大越像耳语/撒娇" Min="0" Max="1" Value="{Binding Breathiness}" />
+            <views:SliderRow Margin="0,0,10,6" Title="沙哑" Hint="0–1，越大越像烟嗓/机器人" Min="0" Max="1" Value="{Binding Roughness}" />
+            <views:SliderRow Margin="0,0,10,6" Title="耳语清晰度" Hint="轻声说话时提升音量与清晰" Min="0" Max="1" Value="{Binding Whisper}" />
+            <views:SliderRow Margin="0,0,10,6" Title="输出音量" Hint="整体响度（分贝）" Min="-36" Max="36" Value="{Binding OutputGain}" />
+            <views:SliderRow Margin="0,0,10,6" Title="降噪强度" Hint="勾选“启用降噪”后生效，1 = 最强" Min="0" Max="1" Value="{Binding NoiseReduction}" />
+          </UniformGrid>
+
+          <CheckBox Content="✓ 启用降噪（抑制背景噪声，勾选后“降噪强度”滑块生效）" IsChecked="{Binding EnableNoiseReduction}" />
+          <CheckBox Content="旁路（对比原声，不处理）" IsChecked="{Binding Bypass}" />
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
+  </Grid>
+</Window>

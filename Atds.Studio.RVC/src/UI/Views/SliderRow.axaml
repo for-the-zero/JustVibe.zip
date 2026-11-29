@@ -1,0 +1,17 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:CompileBindings="False"
+             x:Class="Atds.Studio.RVC.UI.Views.SliderRow">
+  <Grid RowDefinitions="Auto,Auto,Auto" Margin="0,0,0,6">
+    <TextBlock Grid.Row="0" Text="{Binding Title, RelativeSource={RelativeSource AncestorType=UserControl}}" FontWeight="SemiBold" />
+    <TextBlock Grid.Row="1" Text="{Binding Hint, RelativeSource={RelativeSource AncestorType=UserControl}}" Opacity="0.55" FontSize="11" />
+    <Grid Grid.Row="2" ColumnDefinitions="*,56" ColumnSpacing="8">
+      <Slider Grid.Column="0"
+              Minimum="{Binding Min, RelativeSource={RelativeSource AncestorType=UserControl}}"
+              Maximum="{Binding Max, RelativeSource={RelativeSource AncestorType=UserControl}}"
+              Value="{Binding Value, Mode=TwoWay, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+      <TextBlock Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right"
+                 Text="{Binding Value, StringFormat=0.00, RelativeSource={RelativeSource AncestorType=UserControl}}" />
+    </Grid>
+  </Grid>
+</UserControl>
