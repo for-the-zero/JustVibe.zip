@@ -17,15 +17,22 @@ export class M3eImgMask extends LitElement {
       },
     },
     noViewer: { type: Boolean, attribute: 'no-viewer' },
+    noRadius: { type: Boolean, attribute: 'no-radius' },
     loaded: { type: Boolean, reflect: true },
   };
 
   static styles = css`
     :host {
+      --_mask-shape: var(--m3e-img-mask-shape, var(--md-sys-shape-corner-medium, 12px));
       position: relative;
       display: inline-block;
       max-width: 100%;
       vertical-align: middle;
+      border-radius: var(--_mask-shape);
+      overflow: hidden;
+    }
+    :host([no-radius]) {
+      --_mask-shape: var(--md-sys-shape-corner-value-none, 0px);
     }
     :host(:not([loaded])) img[data-skeleton] {
       min-height: 8rem;
@@ -34,6 +41,7 @@ export class M3eImgMask extends LitElement {
       display: block;
       max-width: 100%;
       max-height: 100%;
+      border-radius: var(--_mask-shape);
     }
     .img-loading {
       position: absolute;
@@ -54,6 +62,7 @@ export class M3eImgMask extends LitElement {
     this.height = '';
     this.skeleton = true;
     this.noViewer = false;
+    this.noRadius = false;
     this.loaded = false;
     this.onLoad = () => {
       this.loaded = true;

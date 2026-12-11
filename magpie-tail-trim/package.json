@@ -1,0 +1,15 @@
+{
+  "name": "magpie-tail-trim",
+  "version": "0.1.0",
+  "description": "Magpie gateway middleware: strip a provider-added tail off the end of a reply, streaming or whole, across chat / responses / anthropic / gemini",
+  "type": "module",
+  "files": ["tail-trim.middleware.js", "README.md"],
+  "keywords": ["magpie", "magpie-middleware", "llm-gateway", "sse", "tail", "trim", "magpie-plugin"],
+  "license": "MIT",
+  "magpie": {
+    "middleware": "./tail-trim.middleware.js",
+    "options": {
+      "providerTails": {}
+    }
+  }
+}

@@ -20,8 +20,6 @@ h2 { margin: 24px 0 12px; font-size: 1.1rem; }
 .note { color: #555; font-size: 0.9rem; }
 code { background: #e9ecf5; padding: 2px 6px; border-radius: 4px; }
 m3e-img-mask {
-  border-radius: 12px;
-  overflow: hidden;
   cursor: pointer;
 }
 m3e-img-mask:not([skeleton="false"]) {

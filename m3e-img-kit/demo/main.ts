@@ -34,6 +34,14 @@ app.innerHTML = `
       </section>
 
       <section>
+        <h2>直角（no-radius，关闭默认圆角）</h2>
+        <div class="row">
+          <m3e-img-mask src="${img(600, 400, 'No Radius', '0f766e')}" alt="无圆角示例" width="200px" height="133px" skeleton="false" no-viewer no-radius></m3e-img-mask>
+        </div>
+        <p class="note">默认圆角为 <code>var(--md-sys-shape-corner-medium, 12px)</code>（可通过 <code>--m3e-img-mask-shape</code> 覆盖）；加上 <code>no-radius</code> 后恢复直角。</p>
+      </section>
+
+      <section>
         <h2>自定义尺寸（仅宽度）</h2>
         <div class="row">
           <m3e-img-mask src="${img(900, 600, 'Width 320', '7c3aed')}" alt="自定义宽度" width="320px"></m3e-img-mask>
