@@ -15,6 +15,7 @@
  *   GET  /            面板页面
  *   POST /api/subs    列表       POST /api/add  添加
  *   POST /api/del     删除       POST /api/refresh 续期
+ *   POST /api/remind  提醒阈值（name 为空设全局默认，否则设该订阅单独阈值）
  *   均以 Authorization: tma <initData> 校验身份
  *
  * Cron：每天 09:00（北京时间）检测，进入自定义阈值期（默认到期前 14/7/0 天）后每天提醒。
@@ -292,6 +293,31 @@ async function coreRefresh(name, env) {
   return { ok: true, message: `已刷新，新到期日 ${sub.expire}。` };
 }
 
+// 校验并归一化提醒阈值（非负整数天数组，去重降序）；无效返回 null
+function normalizeReminders(days) {
+  if (!Array.isArray(days) || days.length > 20) return null;
+  for (const n of days) {
+    if (typeof n !== "number" || !isFinite(n) || n < 0 || Math.round(n) !== n) return null;
+  }
+  return [...new Set(days)].sort((a, b) => b - a);
+}
+
+// 设置提醒阈值：name 为空设全局默认，否则设某订阅的单独阈值（空数组表示跟随默认）
+async function coreSetRemind(name, days, env) {
+  const norm = normalizeReminders(days);
+  if (!norm) return { ok: false, error: "提醒阈值无效（应为非负整数天数的数组）。" };
+  if (!name) {
+    await saveReminders(norm, env);
+    return { ok: true, reminders: norm, message: norm.length ? "默认提醒已设为到期前 " + fmtDurList(norm) + "。" : "默认提醒已清空。" };
+  }
+  const subs = await getSubs(env);
+  const sub = subs.find((s) => s.name === name);
+  if (!sub) return { ok: false, error: "未找到该订阅。" };
+  sub.reminders = norm;
+  await saveSubs(subs, env);
+  return { ok: true, reminders: norm, message: norm.length ? "「" + name + "」提醒已设为到期前 " + fmtDurList(norm) + "。" : "「" + name + "」已恢复跟随默认提醒。" };
+}
+
 function listWithStatus(subs) {
   const now = todayUTC();
   return subs
@@ -301,6 +327,7 @@ function listWithStatus(subs) {
       start: s.start,
       expire: s.expire,
       durationDays: s.durationDays,
+      reminders: s.reminders || [],
       daysLeft: daysBetween(now, parseDate(s.expire)),
     }))
     .sort((a, b) => a.expire.localeCompare(b.expire));
@@ -494,13 +521,15 @@ async function handleApi(request, path, env) {
   const body = await request.json().catch(() => ({}));
   switch (path) {
     case "/api/subs":
-      return jsonResp({ ok: true, subs: listWithStatus(await getSubs(env)) });
+      return jsonResp({ ok: true, subs: listWithStatus(await getSubs(env)), defaultReminders: await getReminders(env) });
     case "/api/add":
       return jsonResp(await coreAdd((body.name || "").trim(), (body.url || "").trim(), body.date || "", body.duration || "", env));
     case "/api/del":
       return jsonResp(await coreDel((body.name || "").trim(), env));
     case "/api/refresh":
       return jsonResp(await coreRefresh((body.name || "").trim(), env));
+    case "/api/remind":
+      return jsonResp(await coreSetRemind((body.name || "").trim(), body.reminders, env));
     default:
       return jsonResp({ ok: false, error: "未知接口" }, 404);
   }
@@ -564,169 +593,455 @@ const HTML_PAGE = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>订阅面板</title>
 <script src="https://telegram.org/js/telegram-web-app.js"><\/script>
 <style>
-  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-         background: var(--tg-theme-bg-color, #ffffff); color: var(--tg-theme-text-color, #000000); }
-  header { height: 48px; display: flex; align-items: center; justify-content: space-between;
-           padding: 0 12px; background: var(--tg-theme-header-bg-color, var(--tg-theme-button-color, #2481cc));
-           color: var(--tg-theme-header-text-color, #ffffff); }
-  header .title { font-size: 17px; font-weight: 600; }
-  .header-btn { background: transparent; border: 0; color: inherit; font-size: 18px; cursor: pointer; padding: 4px; }
-  #toast { position: fixed; left: 50%; top: 56px; transform: translateX(-50%);
-           padding: 6px 14px; border-radius: 16px; font-size: 13px; color: #fff;
-           background: rgba(0,0,0,.75); pointer-events: none; opacity: 0; transition: opacity .2s; z-index: 20; }
-  #toast.show { opacity: 1; }
-  .list-wrap { padding: 10px 12px 76px; }
-  .empty { text-align: center; padding: 60px 12px; color: var(--tg-theme-hint-color, #8e8e93); font-size: 15px; }
-  .sub { border: 1px solid var(--tg-theme-hint-color, #c7c7cc); border-radius: 16px;
-         padding: 12px 14px; margin-bottom: 10px;
-         background: var(--tg-theme-secondary-bg-color, #f4f5f7);
-         color: var(--tg-theme-text-color, #000000); }
-  .sub .name { font-size: 16px; font-weight: 600; margin-bottom: 4px; }
-  .sub .meta { font-size: 13px; opacity: .85; margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .badge { display: inline-block; border-radius: 10px; padding: 2px 10px; font-size: 12px; font-weight: 600;
-           margin-left: 8px; color: #fff; }
-  .badge.danger { background: #ed3f2f; } .badge.warn { background: #f4a100; }
-  .badge.info { background: #2481cc; } .badge.ok { background: #6db44f; }
-  .sub .actions { display: flex; gap: 6px; margin-top: 6px; }
-  .sub .btn { flex: 1; border: 0; border-radius: 10px; padding: 6px 0; font-size: 13px; font-weight: 600; cursor: pointer;
-              text-decoration: none; }
-  .sub .btn.primary { background: var(--tg-theme-button-color, #2481cc); color: var(--tg-theme-button-text-color, #fff); }
-  .sub .btn.ghost { background: transparent; color: var(--tg-theme-button-color, #2481cc); border: 1px solid var(--tg-theme-button-color, #2481cc); }
-  footer.add-bar { position: fixed; bottom: env(safe-area-inset-bottom, 0); left: 0; right: 0;
-                   padding: 10px 12px; background: var(--tg-theme-bg-color, #ffffff);
-                   border-top: 1px solid var(--tg-theme-hint-color, #c7c7cc); z-index: 15; }
-  footer.add-bar form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-  footer.add-bar input { flex: 1 1 120px; min-width: 90px; padding: 7px 10px; border-radius: 10px;
-                         border: 1px solid var(--tg-theme-hint-color, #c7c7cc);
-                         background: var(--tg-theme-secondary-bg-color, #f4f5f7);
-                         color: var(--tg-theme-text-color, #000000); font-size: 13px; }
-  footer.add-bar button { flex-shrink: 0; border: 0; border-radius: 10px; padding: 7px 16px;
-                          background: var(--tg-theme-button-color, #2481cc);
-                          color: var(--tg-theme-button-text-color, #fff); font-size: 13px; font-weight: 600; cursor: pointer; }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  :root{
+    --bg:var(--tg-theme-bg-color,#0e1621);
+    --panel:var(--tg-theme-secondary-bg-color,#17212b);
+    --text:var(--tg-theme-text-color,#ffffff);
+    --sub:var(--tg-theme-hint-color,#7f91a4);
+    --accent:var(--tg-theme-button-color,#2aabee);
+    --accent-text:var(--tg-theme-button-text-color,#ffffff);
+    --sep:rgba(255,255,255,.08); --track:rgba(255,255,255,.10);
+    --danger:#ec5362; --warn:#f4a100;
+  }
+  html[data-tg="light"]{--sep:rgba(0,0,0,.08);--track:rgba(0,0,0,.07)}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:Roboto,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .page{max-width:520px;margin:0 auto;padding:16px 16px 96px;min-height:100vh}
+  .head{display:flex;align-items:flex-start;justify-content:space-between}
+  h1{font-size:20px;font-weight:500;margin:2px 0 2px}
+  .summary{font-size:13px;color:var(--sub);margin:0 0 14px}
+  .summary b{color:var(--danger);font-weight:600}
+  .icon-btn{width:38px;height:38px;border-radius:50%;border:0;background:none;color:var(--sub);font-size:20px;cursor:pointer;flex:none}
+  .icon-btn:active{background:var(--track)}
+  .search{display:flex;align-items:center;gap:8px;background:var(--track);border-radius:22px;padding:0 14px;height:42px;margin-bottom:16px}
+  .search svg{width:19px;height:19px;fill:var(--sub);flex:none}
+  .search input{flex:1;min-width:0;border:0;background:none;outline:none;color:var(--text);font-size:15px;font-family:inherit}
+  .search input::placeholder{color:var(--sub)}
+  .list{background:var(--panel);border-radius:16px;overflow:hidden}
+  .row{display:flex;gap:12px;width:100%;align-items:flex-start;text-align:left;background:none;border:0;color:var(--text);font-family:inherit;padding:13px 16px;cursor:pointer;position:relative}
+  .row + .row::before{content:"";position:absolute;top:0;left:74px;right:0;height:1px;background:var(--sep)}
+  .row:active{background:var(--track)}
+  .avatar{flex:none;width:46px;height:46px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:19px;font-weight:500}
+  .main{flex:1;min-width:0}
+  .name{font-size:16px;font-weight:500;display:flex;align-items:center;gap:8px}
+  .name .nm{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pill{flex:none;font-size:11px;font-weight:700;color:#fff;border-radius:9px;padding:2px 8px}
+  .pill.danger{background:var(--danger)}.pill.warn{background:var(--warn)}.pill.info{background:var(--accent)}.pill.ok{background:#5a6b7a}
+  .meta{display:block;font-size:13px;color:var(--sub);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .bar{display:block;height:3px;border-radius:2px;background:var(--track);margin-top:9px;overflow:hidden}
+  .bar i{display:block;height:100%}
+  .empty{text-align:center;color:var(--sub);padding:52px 20px;font-size:14px;line-height:1.7}
+
+  .addbar{position:fixed;left:0;right:0;bottom:0;padding:10px 16px calc(10px + env(safe-area-inset-bottom,0px));background:var(--bg);z-index:15}
+  .addbar .inner{max-width:488px;margin:0 auto}
+  .btn-main{width:100%;height:48px;border:0;border-radius:12px;background:var(--accent);color:var(--accent-text);font-size:16px;font-weight:500;cursor:pointer;font-family:inherit}
+  .btn-main:active{opacity:.85}
+  .hidden{display:none!important}
+
+  /* 详情弹层 */
+  .dim{position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .25s;z-index:30}
+  .dim.show{opacity:1;pointer-events:auto}
+  .sheet{position:fixed;left:0;right:0;bottom:0;background:var(--panel);border-radius:20px 20px 0 0;transform:translateY(105%);transition:transform .3s cubic-bezier(.32,.72,.24,1);z-index:31;max-height:88vh;overflow-y:auto;padding:8px 0 calc(20px + env(safe-area-inset-bottom,0px))}
+  .sheet.show{transform:translateY(0)}
+  .sheet-inner{max-width:520px;margin:0 auto}
+  .handle{width:32px;height:4px;border-radius:2px;background:var(--sub);opacity:.5;margin:4px auto 16px}
+  .s-head{display:flex;gap:13px;align-items:center;padding:0 18px}
+  .s-head .avatar{width:52px;height:52px;font-size:21px}
+  .s-head h2{font-size:18px;font-weight:500;margin:0}
+  .s-head p{font-size:13px;color:var(--sub);margin:4px 0 0}
+  .sec{font-size:13px;font-weight:600;color:var(--accent);margin:22px 18px 8px;letter-spacing:.4px}
+  .rows-box{margin:0 18px}
+  .rows-box > div + div, .rows-box > button + button{border-top:1px solid var(--sep)}
+  .field{display:flex;justify-content:space-between;padding:12px 2px;font-size:15px}
+  .field .k{color:var(--sub)} .field .link{color:var(--accent)}
+  .sw-row{display:flex;align-items:center;gap:12px;width:100%;background:none;border:0;color:var(--text);font-family:inherit;font-size:15px;padding:13px 2px;cursor:pointer;text-align:left}
+  .sw-row .lbl{flex:1}
+  .switch{flex:none;width:46px;height:27px;border-radius:14px;background:rgba(120,120,128,.45);position:relative;transition:background .18s}
+  .switch::after{content:"";position:absolute;top:3px;left:4px;width:15px;height:15px;border-radius:50%;background:#fff;transition:.18s;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+  .switch.on{background:var(--accent)} .switch.on::after{left:25px;width:19px;height:19px;top:2px}
+  .hint{font-size:12px;color:var(--sub);line-height:1.6;margin:8px 18px 0}
+  .actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:18px 18px 0}
+  .btn-sec{height:46px;border-radius:12px;border:0;font-size:15px;font-weight:500;cursor:pointer;font-family:inherit;background:var(--accent);color:var(--accent-text)}
+  .btn-sec.plain{background:var(--track);color:var(--text)}
+  .btn-sec:active,.btn-del:active{opacity:.75}
+  .btn-del{display:block;width:calc(100% - 36px);margin:10px 18px 0;height:46px;border-radius:12px;border:0;background:none;color:var(--danger);font-size:15px;font-weight:500;cursor:pointer;font-family:inherit}
+
+  /* 添加视图 */
+  .back{display:flex;align-items:center;gap:2px;border:0;background:none;color:var(--accent);font-size:16px;cursor:pointer;font-family:inherit;padding:4px 0;margin-bottom:8px}
+  .f{margin-bottom:18px}
+  .f label{display:block;font-size:12px;font-weight:600;color:var(--sub);margin-bottom:2px}
+  .f:focus-within label{color:var(--accent)}
+  .f input{width:100%;border:0;background:none;outline:none;color:var(--text);font-size:16px;font-family:inherit;padding:9px 0 8px;border-bottom:1px solid var(--sep)}
+  .f input:focus{border-bottom:2px solid var(--accent)}
+  .f input::placeholder{color:var(--sub)}
+  input[type="date"]{color-scheme:dark}
+  html[data-tg="light"] input[type="date"]{color-scheme:light}
+  .segmode{display:flex;background:var(--track);border-radius:11px;padding:2px;margin-bottom:16px}
+  .segmode button{flex:1;border:0;background:none;padding:9px;border-radius:9px;font-size:14px;font-weight:500;color:var(--sub);cursor:pointer;font-family:inherit}
+  .segmode button.on{background:var(--panel);color:var(--text);box-shadow:0 1px 4px rgba(0,0,0,.25)}
+  .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+  .chip{border:1px solid var(--sep);background:none;color:var(--text);border-radius:17px;padding:8px 14px;font-size:14px;cursor:pointer;font-family:inherit}
+  .chip.on{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+  .preview{font-size:13px;color:var(--sub);line-height:1.65;background:var(--track);border-radius:12px;padding:11px 13px;margin-top:6px}
+  .preview b{color:var(--accent)}
+
+  .toast{position:fixed;left:50%;bottom:84px;transform:translate(-50%,8px);background:rgba(30,30,32,.94);color:#fff;font-size:13px;padding:9px 16px;border-radius:17px;opacity:0;pointer-events:none;transition:.2s;z-index:60;max-width:86vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
 </style>
 </head>
 <body>
-<header>
-  <div class="title">📅 订阅面板</div>
-  <button class="header-btn" id="btn-refresh-list" title="刷新">↻</button>
-</header>
-<div id="toast"></div>
-<div class="list-wrap" id="list"><div class="empty">加载中…</div></div>
-<footer class="add-bar">
-  <form id="add-form">
-    <input id="f-name" placeholder="名称" required>
-    <input id="f-url" placeholder="链接 https://..." required>
-    <input id="f-date" type="date" required>
-    <input id="f-dur" placeholder="期限 30d/3m/1y">
-    <button type="submit">添加</button>
-  </form>
-</footer>
+<div class="page">
+  <div id="view-list">
+    <div class="head">
+      <div>
+        <h1>订阅面板</h1>
+        <p class="summary" id="summary">加载中…</p>
+      </div>
+      <button class="icon-btn" id="btn-reload" title="刷新" aria-label="刷新">↻</button>
+    </div>
+    <div class="search">
+      <svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z"/></svg>
+      <input id="search" type="search" placeholder="搜索订阅" aria-label="搜索订阅">
+    </div>
+    <div class="list" id="list"><div class="empty">加载中…</div></div>
+  </div>
+
+  <div id="view-add" class="hidden">
+    <button class="back" id="add-back">‹ 返回</button>
+    <h1 style="margin-bottom:16px">添加订阅</h1>
+    <div class="f"><label for="f-name">名称</label><input id="f-name" placeholder="例如 ChatGPT Plus"></div>
+    <div class="f"><label for="f-url">链接</label><input id="f-url" placeholder="https://..." inputmode="url"></div>
+    <div class="segmode" id="seg-mode">
+      <button class="on" data-v="expire" type="button">按到期日期</button>
+      <button data-v="duration" type="button">开始日期 + 期限</button>
+    </div>
+    <div id="mode-expire"><div class="f"><label for="f-expire">到期日期</label><input id="f-expire" type="date"></div></div>
+    <div id="mode-duration" class="hidden">
+      <div class="f"><label for="f-start">开始日期</label><input id="f-start" type="date"></div>
+      <div class="f"><label for="f-dur">期限（30d / 3m / 1y）</label><input id="f-dur" value="3m"></div>
+      <div class="chips" id="dur-chips">
+        <button class="chip" data-d="30d" type="button">30 天</button>
+        <button class="chip on" data-d="3m" type="button">3 个月</button>
+        <button class="chip" data-d="6m" type="button">6 个月</button>
+        <button class="chip" data-d="1y" type="button">1 年</button>
+      </div>
+    </div>
+    <p class="preview" id="add-preview"></p>
+    <button class="btn-main" id="add-submit" style="margin-top:18px">添加订阅</button>
+  </div>
+</div>
+
+<div class="addbar" id="addbar"><div class="inner"><button class="btn-main" id="btn-add-open">＋ 添加订阅</button></div></div>
+
+<div class="dim" id="dim"></div>
+<section class="sheet" id="sheet" aria-label="订阅详情">
+  <div class="sheet-inner">
+    <div class="handle"></div>
+    <div class="s-head">
+      <div class="avatar" id="d-avatar">?</div>
+      <div><h2 id="d-name"></h2><p id="d-status"></p></div>
+    </div>
+    <p class="sec">订阅信息</p>
+    <div class="rows-box">
+      <div class="field"><span class="k">开始日期</span><span id="d-start"></span></div>
+      <div class="field"><span class="k">到期日期</span><span id="d-expire"></span></div>
+      <div class="field"><span class="k">期限</span><span id="d-dur"></span></div>
+      <div class="field"><span class="k">链接</span><span class="link" id="d-url"></span></div>
+    </div>
+    <p class="sec">提醒阈值</p>
+    <div class="rows-box" id="d-switches"></div>
+    <p class="hint" id="d-hint"></p>
+    <div class="actions">
+      <button class="btn-sec" id="d-open">打开链接</button>
+      <button class="btn-sec plain" id="d-refresh">续期</button>
+    </div>
+    <button class="btn-del" id="d-delete">删除订阅</button>
+  </div>
+</section>
+
+<div class="toast" id="toast"></div>
 
 <script>
-var tg = window.Telegram.WebApp;
-tg.expand();
-tg.ready();
+var tg = (window.Telegram && window.Telegram.WebApp) || {};
+try { if (tg.expand) tg.expand(); if (tg.ready) tg.ready(); } catch (e) {}
+if (tg.colorScheme) document.documentElement.dataset.tg = tg.colorScheme;
 
 var current = [];
+var defaultReminders = [14, 7, 0];
+var curIdx = 0;
+var mode = "expire";
+var BASE_REMINDERS = [90, 30, 14, 7, 1, 0];
 
 function api(path, body) {
   return fetch(path, {
     method: "POST",
-    headers: { Authorization: "tma " + tg.initData, "Content-Type": "application/json" },
+    headers: { Authorization: "tma " + (tg.initData || ""), "Content-Type": "application/json" },
     body: JSON.stringify(body || {})
-  }).then(function (r) { return r.json(); });
+  }).then(function (r) { return r.json(); }).catch(function () {
+    return { ok: false, error: "网络异常，请重试" };
+  });
 }
-
 function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
-
-function badgeHtml(daysLeft) {
-  var text = daysLeft < 0 ? "已过期 " + (-daysLeft) + " 天"
-    : daysLeft === 0 ? "今天到期"
-    : daysLeft <= 7 ? "剩余 " + daysLeft + " 天"
-    : daysLeft <= 14 ? "剩余 " + daysLeft + " 天"
-    : "";
-  var cls = daysLeft < 0 ? " danger"
-    : daysLeft === 0 ? " danger"
-    : daysLeft <= 7 ? " warn"
-    : daysLeft <= 14 ? " info"
-    : " ok";
-  return text ? '<span class="badge' + cls + '">' + text + "</span>" : "";
+function hap() {
+  try { if (tg.HapticFeedback) tg.HapticFeedback.impactOccurred("light"); } catch (e) {}
+}
+function fmtMD(iso) {
+  var p = String(iso).split("-");
+  return parseInt(p[1], 10) + "月" + parseInt(p[2], 10) + "日";
+}
+function statusOf(s) {
+  var d = s.daysLeft;
+  if (d < 0) return { t: "已过期 " + (-d) + " 天", c: "danger", col: "var(--danger)" };
+  if (d === 0) return { t: "今天到期", c: "danger", col: "var(--danger)" };
+  if (d <= 7) return { t: "还剩 " + d + " 天", c: "warn", col: "var(--warn)" };
+  if (d <= 30) return { t: "还剩 " + d + " 天", c: "info", col: "var(--accent)" };
+  return { t: "还剩 " + d + " 天", c: "ok", col: "#5a6b7a" };
+}
+function progress(s) {
+  var a = Date.parse(s.start + "T00:00:00Z"), b = Date.parse(s.expire + "T00:00:00Z");
+  if (isNaN(a) || isNaN(b) || b <= a) return 0;
+  var p = Math.round((Date.now() - a) / (b - a) * 100);
+  return Math.max(2, Math.min(100, p));
+}
+function fmtDays(days) {
+  return days.map(function (d) { return d === 0 ? "到期当天" : "前 " + d + " 天"; }).join("、");
+}
+function notify(text) {
+  var t = document.getElementById("toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(notify._t);
+  notify._t = setTimeout(function () { t.classList.remove("show"); }, 2100);
 }
 
-function render(subs) {
-  current = subs;
-  var list = document.getElementById("list");
-  if (!subs.length) {
-    list.innerHTML = '<div class="empty">暂无订阅，下方添加一个吧</div>';
-    return;
-  }
-  list.innerHTML = subs.map(function (s, i) {
-    var link = s.url
-      ? '<a class="btn ghost" href="' + esc(s.url) + '" target="_blank" rel="noopener">链接</a>'
-      : "";
-    return '<div class="sub">'
-      + '<div class="name">' + esc(s.name) + "</div>"
-      + '<div class="meta">到期 ' + esc(s.expire) + " " + badgeHtml(s.daysLeft) + "</div>"
-      + '<div class="actions">'
-      + '<button class="btn primary" data-act="refresh" data-index="' + i + '">续期</button>'
-      + '<button class="btn ghost" data-act="del" data-index="' + i + '">删除</button>'
-      + link
-      + "</div></div>";
-  }).join("");
-}
+function render() {
+  var q = (document.getElementById("search").value || "").trim().toLowerCase();
+  var html = "";
+  current.forEach(function (s, i) {
+    if (q && s.name.toLowerCase().indexOf(q) < 0) return;
+    var x = statusOf(s);
+    html += '<button class="row" data-i="' + i + '">'
+      + '<span class="avatar" style="background:' + avatarColor(s.name) + '">' + esc(s.name.charAt(0)) + "</span>"
+      + '<span class="main"><span class="name"><span class="nm">' + esc(s.name) + '</span>'
+      + '<span class="pill ' + x.c + '">' + x.t + "</span></span>"
+      + '<span class="meta">' + esc(fmtMD(s.expire)) + "到期 · 期限 " + esc(s.durationDays) + " 天 · " + esc(s.expire) + "</span>"
+      + '<span class="bar"><i style="width:' + progress(s) + "%;background:" + x.col + '"></i></span></span></button>';
+  });
+  document.getElementById("list").innerHTML = html || '<div class="empty">' + (current.length ? "没有匹配的订阅" : "暂无订阅，点击下方添加") + "</div>";
 
-function notify(text, ok) {
-  var toast = document.getElementById("toast");
-  toast.textContent = text;
-  toast.style.background = ok ? "var(--tg-theme-button-color, #2481cc)" : "#ed3f2f";
-  toast.classList.add("show");
-  setTimeout(function () { toast.classList.remove("show"); }, 2000);
+  var ex = current.filter(function (s) { return s.daysLeft < 0; }).length;
+  var soon = current.filter(function (s) { return s.daysLeft >= 0 && s.daysLeft <= 7; }).length;
+  document.getElementById("summary").innerHTML =
+    "共 " + current.length + " 个订阅 · <b>" + ex + " 个已过期，" + soon + " 个 7 天内到期</b>";
 }
-
-function load() {
-  api("/api/subs").then(function (data) {
-    if (data.ok) { render(data.subs); notify("已加载 " + data.subs.length + " 个订阅", true); }
-    else notify(data.error || "加载失败", false);
+function avatarColor(name) {
+  var colors = ["#10a37f", "#2aabee", "#d97757", "#3693f3", "#1db954", "#ff0033", "#8e44ad", "#e67e22", "#16a085", "#c0392b"];
+  var h = 0;
+  for (var i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return colors[h % colors.length];
+}
+function load(announce) {
+  return api("/api/subs").then(function (data) {
+    if (data.ok) {
+      current = data.subs;
+      if (data.defaultReminders && data.defaultReminders.length) defaultReminders = data.defaultReminders;
+      render();
+      if (announce) notify("已加载 " + data.subs.length + " 个订阅");
+    } else {
+      document.getElementById("summary").textContent = data.error || "加载失败";
+      document.getElementById("list").innerHTML = '<div class="empty">' + esc(data.error || "加载失败") + "<br>请关闭后重新打开，或点右上角刷新重试</div>";
+      notify(data.error || "加载失败");
+    }
+    return data;
   });
 }
 
-document.getElementById("btn-refresh-list").addEventListener("click", load);
+function closeDetail() {
+  document.getElementById("sheet").classList.remove("show");
+  document.getElementById("dim").classList.remove("show");
+}
+function openDetail(idx) {
+  curIdx = idx;
+  var s = current[idx];
+  if (!s) return;
+  hap();
+  var x = statusOf(s);
+  var av = document.getElementById("d-avatar");
+  av.textContent = s.name.charAt(0);
+  av.style.background = avatarColor(s.name);
+  document.getElementById("d-name").textContent = s.name;
+  document.getElementById("d-status").textContent = x.t + " · " + fmtMD(s.expire) + "到期";
+  document.getElementById("d-start").textContent = s.start;
+  document.getElementById("d-expire").textContent = s.expire;
+  document.getElementById("d-dur").textContent = s.durationDays + " 天";
+  document.getElementById("d-url").textContent = String(s.url || "").replace(/^https?:\\/\\//, "");
 
+  var own = s.reminders && s.reminders.length ? s.reminders : [];
+  var opts = BASE_REMINDERS.concat(own, defaultReminders)
+    .filter(function (v, i, a) { return a.indexOf(v) === i; })
+    .sort(function (a, b) { return b - a; });
+  document.getElementById("d-hint").textContent = own.length
+    ? "该订阅使用单独阈值（到期前 " + fmtDays(own) + "），每天早上 9 点提醒。"
+    : "跟随默认提醒（到期前 " + fmtDays(defaultReminders) + "），进入阈值后每天早上 9 点提醒。打开任意开关即改为单独设置。";
+  var wrap = document.getElementById("d-switches");
+  wrap.innerHTML = "";
+  opts.forEach(function (d) {
+    var b = document.createElement("button");
+    b.className = "sw-row";
+    b.type = "button";
+    var lbl = document.createElement("span");
+    lbl.className = "lbl";
+    lbl.textContent = d === 0 ? "到期当天" : "到期前 " + d + " 天";
+    var sw = document.createElement("span");
+    sw.className = "switch" + (own.indexOf(d) >= 0 ? " on" : "");
+    b.appendChild(lbl);
+    b.appendChild(sw);
+    b.addEventListener("click", function () {
+      hap();
+      var arr = (s.reminders || []).slice();
+      var j = arr.indexOf(d);
+      if (j >= 0) arr.splice(j, 1); else arr.push(d);
+      arr.sort(function (p, q2) { return q2 - p; });
+      sw.classList.toggle("on");
+      api("/api/remind", { name: s.name, reminders: arr }).then(function (data) {
+        if (data.ok) {
+          s.reminders = arr;
+          notify(arr.length ? "提醒设为到期前 " + fmtDays(arr) : "已恢复默认提醒");
+          openDetailRefreshHint(s);
+        } else {
+          sw.classList.toggle("on");
+          notify(data.error || "保存失败");
+        }
+      });
+    });
+    wrap.appendChild(b);
+  });
+
+  document.getElementById("sheet").classList.add("show");
+  document.getElementById("dim").classList.add("show");
+}
+function openDetailRefreshHint(s) {
+  var own = s.reminders && s.reminders.length ? s.reminders : [];
+  document.getElementById("d-hint").textContent = own.length
+    ? "该订阅使用单独阈值（到期前 " + fmtDays(own) + "），每天早上 9 点提醒。"
+    : "跟随默认提醒（到期前 " + fmtDays(defaultReminders) + "），进入阈值后每天早上 9 点提醒。打开任意开关即改为单独设置。";
+}
 document.getElementById("list").addEventListener("click", function (ev) {
-  var btn = ev.target.closest("button[data-act]");
-  if (!btn) return;
-  var sub = current[parseInt(btn.getAttribute("data-index"), 10)];
-  if (!sub) return;
-  var call = btn.getAttribute("data-act") === "del"
-    ? api("/api/del", { name: sub.name })
-    : api("/api/refresh", { name: sub.name });
-  call.then(function (data) {
-    notify(data.ok ? data.message : data.error, data.ok);
-    if (data.ok) load();
+  var row = ev.target.closest("[data-i]");
+  if (row) openDetail(parseInt(row.getAttribute("data-i"), 10));
+});
+document.getElementById("dim").addEventListener("click", closeDetail);
+document.getElementById("d-open").addEventListener("click", function () {
+  var s = current[curIdx];
+  if (!s || !s.url) return;
+  if (tg.openLink) tg.openLink(s.url); else window.open(s.url, "_blank");
+});
+document.getElementById("d-refresh").addEventListener("click", function () {
+  var s = current[curIdx];
+  if (!s) return;
+  api("/api/refresh", { name: s.name }).then(function (data) {
+    notify(data.ok ? data.message : data.error);
+    if (data.ok) { closeDetail(); load(false); }
   });
 });
+document.getElementById("d-delete").addEventListener("click", function () {
+  var s = current[curIdx];
+  if (!s) return;
+  var doDel = function () {
+    api("/api/del", { name: s.name }).then(function (data) {
+      notify(data.ok ? data.message : data.error);
+      if (data.ok) { closeDetail(); load(false); }
+    });
+  };
+  var msg = "删除「" + s.name + "」？此操作无法撤销。";
+  if (tg.showConfirm) tg.showConfirm(msg, function (ok) { if (ok) doDel(); });
+  else if (window.confirm(msg)) doDel();
+});
+document.getElementById("search").addEventListener("input", render);
+document.getElementById("btn-reload").addEventListener("click", function () { load(true); });
 
-document.getElementById("add-form").addEventListener("submit", function (ev) {
-  ev.preventDefault();
+/* 添加视图 */
+function showAdd(show) {
+  document.getElementById("view-list").classList.toggle("hidden", show);
+  document.getElementById("view-add").classList.toggle("hidden", !show);
+  document.getElementById("addbar").classList.toggle("hidden", show);
+  if (show) updatePreview();
+}
+document.getElementById("btn-add-open").addEventListener("click", function () { showAdd(true); });
+document.getElementById("add-back").addEventListener("click", function () { showAdd(false); });
+document.getElementById("seg-mode").addEventListener("click", function (ev) {
+  var b = ev.target.closest("button");
+  if (!b) return;
+  mode = b.getAttribute("data-v");
+  this.querySelectorAll("button").forEach(function (x) { x.classList.toggle("on", x === b); });
+  document.getElementById("mode-expire").classList.toggle("hidden", mode !== "expire");
+  document.getElementById("mode-duration").classList.toggle("hidden", mode !== "duration");
+  updatePreview();
+});
+document.getElementById("dur-chips").addEventListener("click", function (ev) {
+  var b = ev.target.closest(".chip");
+  if (!b) return;
+  this.querySelectorAll(".chip").forEach(function (x) { x.classList.remove("on"); });
+  b.classList.add("on");
+  document.getElementById("f-dur").value = b.getAttribute("data-d");
+  updatePreview();
+});
+function parseDur(v) {
+  v = String(v || "").trim().toLowerCase();
+  if (!v) return null;
+  if (/^\\d+$/.test(v)) return parseInt(v, 10);
+  var n = parseInt(v, 10), u = v.slice(-1);
+  if (isNaN(n)) return null;
+  return u === "d" ? n : u === "w" ? n * 7 : u === "m" ? n * 30 : u === "y" ? n * 365 : null;
+}
+function isoDay(offset) {
+  return new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+}
+function updatePreview() {
+  var el = document.getElementById("add-preview");
+  if (mode === "expire") {
+    var v = document.getElementById("f-expire").value;
+    if (!v) { el.textContent = "请选择到期日期。"; return; }
+    var d = Math.round((Date.parse(v + "T00:00:00Z") - Date.now()) / 86400000);
+    el.innerHTML = "到期日 <b>" + esc(v) + "</b>，" + (d >= 0 ? "从今天起还有 <b>" + d + " 天</b>。" : "已过期 <b>" + (-d) + " 天</b>，建议直接续期。");
+  } else {
+    var s = document.getElementById("f-start").value;
+    var dur = parseDur(document.getElementById("f-dur").value);
+    if (!s || !dur) { el.textContent = "请选择开始日期并填写期限，如 3m。"; return; }
+    var exp = new Date(Date.parse(s + "T00:00:00Z") + dur * 86400000).toISOString().slice(0, 10);
+    el.innerHTML = "开始 <b>" + esc(s) + "</b> · 期限 <b>" + dur + " 天</b> · 到期预计 <b>" + esc(exp) + "</b>。";
+  }
+}
+["f-expire", "f-start", "f-dur"].forEach(function (id) {
+  document.getElementById(id).addEventListener("input", updatePreview);
+});
+document.getElementById("f-expire").value = isoDay(31);
+document.getElementById("f-start").value = isoDay(0);
+document.getElementById("add-submit").addEventListener("click", function () {
   var name = document.getElementById("f-name").value.trim();
   var url = document.getElementById("f-url").value.trim();
-  var date = document.getElementById("f-date").value;
-  var duration = document.getElementById("f-dur").value.trim();
-  if (!name || !url || !date) { notify("请填写名称、链接和日期", false); return; }
+  var date = mode === "expire" ? document.getElementById("f-expire").value : document.getElementById("f-start").value;
+  var duration = mode === "duration" ? document.getElementById("f-dur").value.trim() : "";
+  if (!name || !url || !date) { notify("请填写名称、链接和日期"); return; }
+  if (mode === "duration" && !duration) { notify("请填写期限，如 3m"); return; }
   api("/api/add", { name: name, url: url, date: date, duration: duration }).then(function (data) {
-    notify(data.ok ? data.message : data.error, data.ok);
-    if (data.ok) { document.getElementById("add-form").reset(); load(); }
+    notify(data.ok ? data.message : data.error);
+    if (data.ok) {
+      document.getElementById("f-name").value = "";
+      document.getElementById("f-url").value = "";
+      showAdd(false);
+      load(false);
+    }
   });
 });
 
-load();
+load(false);
 <\/script>
 </body>
 </html>`;
