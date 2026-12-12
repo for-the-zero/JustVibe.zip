@@ -13,4 +13,4 @@ Release可能会放一些构建产物
 其它的一些东西：
 
 - [Linux DO](https://linux.do)：不知道，可能会发里面的一些东西就把链接贴了出来
-- [个人网站](htps://ftz.is-a.dev/)：引流+凑数（
+- [个人网站](https://ftz.is-a.dev/)：引流+凑数（
