@@ -1,0 +1,30 @@
+{
+  "name": "opencode-deepseek-account-auth",
+  "version": "0.1.0",
+  "description": "Magpie / OpenCode provider plugin for DeepSeek account-platform (payload.token / browser PKCE OAuth), independent of DeepSeek API keys",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "magpie",
+    "magpie-plugin",
+    "deepseek",
+    "oauth",
+    "auth",
+    "provider"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "name": "DeepSeek Account",
+    "summary": {
+      "zh": "用 DeepSeek 账号 token（payload.token）或浏览器 OAuth 登录，独立于 API Key，支持余额查询。",
+      "en": "Sign in with a DeepSeek account token (payload.token) or browser PKCE OAuth, independent of DeepSeek API keys, with balance display."
+    }
+  }
+}
